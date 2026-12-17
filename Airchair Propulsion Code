@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         GeoFS Goat Airchair Human Power
 // @namespace    GeoFS.Addons
-// @version      1.1.0
+// @version      1.2.0
 // @description  Human-powered Goat Airchair propulsion with power lock and stamina
 // @match        https://beta.geo-fs.com/geofs.php*
 // @run-at       document-idle
@@ -31,10 +31,9 @@
       powerBuildRate: 0.7,
       powerDecayRate: 0.45,
       updateInterval: 50,
-
-      staminaDrainRate: 1.5,    // % per second at full power
-      staminaRecoveryRate: 0.3, // % per second when power is depleted
-      minimumPower: 0.20        // Force multiplier at zero stamina
+      staminaDrainRate: 0.75,    // % per second at full power
+      staminaRecoveryRate: 0.75, // % per second while power is depleted
+      minimumPower: 0.20
     };
 
     const state = {
@@ -47,9 +46,7 @@
       lastTime: performance.now()
     };
 
-    // Combined PEDAL and stamina UI
     const panel = document.createElement("div");
-
     Object.assign(panel.style, {
       position: "fixed",
       bottom: "97px",
@@ -63,7 +60,6 @@
 
     const button = document.createElement("button");
     button.textContent = "PEDAL";
-
     Object.assign(button.style, {
       display: "block",
       width: "105px",
@@ -82,7 +78,6 @@
     });
 
     const staminaPanel = document.createElement("div");
-
     Object.assign(staminaPanel.style, {
       boxSizing: "border-box",
       width: "105px",
@@ -94,7 +89,6 @@
     });
 
     const staminaLabel = document.createElement("div");
-
     Object.assign(staminaLabel.style, {
       display: "flex",
       justifyContent: "space-between",
@@ -115,7 +109,6 @@
     staminaLabel.append(staminaName, staminaValue);
 
     const staminaTrack = document.createElement("div");
-
     Object.assign(staminaTrack.style, {
       height: "5px",
       width: "100%",
@@ -125,7 +118,6 @@
     });
 
     const staminaFill = document.createElement("div");
-
     Object.assign(staminaFill.style, {
       height: "100%",
       width: "100%",
@@ -144,9 +136,15 @@
       return a && String(a.id) === AIRCRAFT_ID ? a : null;
     }
 
+    function isGamePaused() {
+      const g = window.geofs;
+
+      return g?.absolutePause === true ||
+        g?.pause === true;
+    }
+
     function updateUI() {
       const a = getAircraft();
-
       panel.style.display = a ? "block" : "none";
 
       button.style.background = state.powerLocked
@@ -160,17 +158,13 @@
         : `PEDAL ${Math.round(state.power * 100)}%`;
 
       const stamina = Math.round(state.stamina);
-
       staminaValue.textContent = `${stamina}%`;
       staminaFill.style.width = `${stamina}%`;
-
-      // Keep the stamina indicator blue, matching the active button.
       staminaFill.style.background = "#328bd0";
     }
 
     function startPedalling(e) {
       e?.preventDefault?.();
-
       if (!getAircraft()) return;
 
       state.pedalling = true;
@@ -182,10 +176,8 @@
       updateUI();
     }
 
-    // Button controls
     button.addEventListener("pointerdown", e => {
       startPedalling(e);
-
       try {
         button.setPointerCapture(e.pointerId);
       } catch (_) {}
@@ -196,7 +188,6 @@
     button.addEventListener("lostpointercapture", stopPedalling);
     button.addEventListener("contextmenu", e => e.preventDefault());
 
-    // Keyboard controls
     function isEditable(target) {
       return target?.isContentEditable ||
         ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName);
@@ -222,7 +213,6 @@
       stopPedalling();
     }
 
-    // RIGHT ALT power lock toggle
     function powerLockKeyDown(e) {
       if (e.code !== "AltRight" || isEditable(e.target)) return;
       if (!getAircraft() || e.repeat) return;
@@ -251,7 +241,6 @@
     window.addEventListener("keydown", powerLockKeyDown, true);
     window.addEventListener("blur", windowBlur);
 
-    // Forward direction from aircraft heading
     function getForwardDirection(a) {
       const heading = a.htr?.[0];
 
@@ -266,11 +255,12 @@
       ];
     }
 
+    // Full propulsion until stamina is completely exhausted.
+    // At zero stamina, output falls to the configured minimum.
     function getStaminaMultiplier() {
-      const ratio = state.stamina / 100;
-
-      return CONFIG.minimumPower +
-        (1 - CONFIG.minimumPower) * Math.pow(ratio, 1.5);
+      return state.stamina <= 0
+        ? CONFIG.minimumPower
+        : 1;
     }
 
     function update() {
@@ -287,14 +277,17 @@
       }
 
       const now = performance.now();
-      const dt = Math.min(
-        (now - state.lastTime) / 1000,
-        0.1
-      );
-
+      const dt = Math.min((now - state.lastTime) / 1000, 0.1);
       state.lastTime = now;
 
-      // Build or decay power unless locked
+      // Freeze propulsion and stamina while GeoFS is paused.
+      // Resetting lastTime prevents a large time step on resume.
+      if (isGamePaused()) {
+        updateUI();
+        return;
+      }
+
+      // Build or decay power unless it is locked.
       if (!state.powerLocked) {
         if (state.pedalling) {
           state.power = Math.min(
@@ -309,8 +302,8 @@
         }
       }
 
-      // STAMINA
-      // Drain based on maintained power, even when power is locked.
+      // Stamina drains whenever power is being maintained,
+      // including when power is locked.
       if (state.power > 0) {
         const drain =
           CONFIG.staminaDrainRate * state.power * dt;
@@ -326,7 +319,7 @@
         );
       }
 
-      // Apply force along aircraft heading only
+      // Apply propulsion in the direction the aircraft is facing.
       if (state.power > 0) {
         const forward = getForwardDirection(a);
 
@@ -362,6 +355,7 @@
           pedalling: state.pedalling,
           keyHeld: state.keyHeld,
           powerLocked: state.powerLocked,
+          paused: isGamePaused(),
           heading: getAircraft()?.htr?.[0],
           maxForce: CONFIG.maxForce
         };
@@ -380,7 +374,6 @@
         window.removeEventListener("blur", windowBlur);
 
         panel.remove();
-
         delete window.GoatHumanPower;
 
         console.log("[GoatHumanPower] Removed.");
