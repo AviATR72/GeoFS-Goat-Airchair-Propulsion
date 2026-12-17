@@ -2,8 +2,8 @@
 // ==UserScript==
 // @name         GeoFS Goat Airchair Human Power
 // @namespace    GeoFS.Addons
-// @version      1.3.0
-// @description  Human-powered Goat Airchair propulsion with power lock and stamina
+// @version      1.4.0
+// @description  Human-powered Goat Airchair propulsion with power lock, stamina + stamina reserves
 // @match        https://beta.geo-fs.com/geofs.php*
 // @run-at       document-idle
 // @grant        none
@@ -27,12 +27,15 @@
     const AIRCRAFT_ID = "54";
 
     const CONFIG = {
-      maxForce: 610,
+      maxForce: 655,
       powerBuildRate: 0.7,
       powerDecayRate: 0.5,
       updateInterval: 50,
-      staminaDrainRate: 0.75,
+
+      staminaDrainRate: 0.70,
       staminaRecoveryRate: 0.75,
+      reserveRecoveryRate: 0.05,
+
       minimumPower: 0.20
     };
 
@@ -46,7 +49,10 @@
       lastTime: performance.now()
     };
 
+    // UI
+
     const panel = document.createElement("div");
+
     Object.assign(panel.style, {
       position: "fixed",
       bottom: "97px",
@@ -128,7 +134,7 @@
       width: "100%",
       background: "#328bd0",
       borderRadius: "3px",
-      transition: "width 0.1s linear"
+      transition: "width 0.1s linear, background 0.2s"
     });
 
     staminaTrack.appendChild(staminaFill);
@@ -136,8 +142,11 @@
     panel.append(button, staminaPanel);
     document.body.appendChild(panel);
 
+    // Aircraft and game state
+
     function getAircraft() {
       const a = window.geofs?.aircraft?.instance;
+
       return a && String(a.id) === AIRCRAFT_ID ? a : null;
     }
 
@@ -147,6 +156,8 @@
       return g?.absolutePause === true ||
         g?.pause === true;
     }
+
+    // UI updates
 
     function updateUI() {
       const a = getAircraft();
@@ -164,11 +175,24 @@
         : `PEDAL ${Math.round(state.power * 100)}%`;
 
       const stamina = Math.round(state.stamina);
+      const inReserve = state.stamina > 100;
+
+      staminaName.textContent = inReserve
+        ? "RESERVE"
+        : "STAMINA";
 
       staminaValue.textContent = `${stamina}%`;
-      staminaFill.style.width = `${stamina}%`;
-      staminaFill.style.background = "#328bd0";
+
+      // Bar never extends beyond its original width.
+      staminaFill.style.width =
+        `${Math.min(100, state.stamina)}%`;
+
+      staminaFill.style.background = inReserve
+        ? "#a47bd1"
+        : "#328bd0";
     }
+
+    // Pedal controls
 
     function startPedalling(e) {
       e?.preventDefault?.();
@@ -222,6 +246,8 @@
       stopPedalling();
     }
 
+    // Power lock
+
     function powerLockKeyDown(e) {
       if (e.code !== "AltRight" || isEditable(e.target)) return;
       if (!getAircraft() || e.repeat) return;
@@ -250,6 +276,8 @@
     window.addEventListener("keydown", powerLockKeyDown, true);
     window.addEventListener("blur", windowBlur);
 
+    // Propulsion
+
     function getForwardDirection(a) {
       const heading = a.htr?.[0];
 
@@ -265,9 +293,40 @@
     }
 
     function getStaminaMultiplier() {
-      // Exhaustion now reduces the actual displayed power.
+      // Power reduction is represented directly in state.power.
       return 1;
     }
+
+    // Stamina regeneration
+
+    function recoverStamina(dt) {
+      let remainingTime = dt;
+
+      // Normal regeneration up to 100%.
+      if (state.stamina < 100) {
+        const timeToFull =
+          (100 - state.stamina) /
+          CONFIG.staminaRecoveryRate;
+
+        const normalTime = Math.min(
+          remainingTime,
+          timeToFull
+        );
+
+        state.stamina +=
+          CONFIG.staminaRecoveryRate * normalTime;
+
+        remainingTime -= normalTime;
+      }
+
+      // Any remaining time regenerates reserve very slowly.
+      if (remainingTime > 0 && state.stamina >= 100) {
+        state.stamina +=
+          CONFIG.reserveRecoveryRate * remainingTime;
+      }
+    }
+
+    // Main update loop
 
     function update() {
       if (!state.active) return;
@@ -283,6 +342,7 @@
       }
 
       const now = performance.now();
+
       const dt = Math.min(
         (now - state.lastTime) / 1000,
         0.1
@@ -323,7 +383,9 @@
         }
       }
 
-      // Drain stamina while power is being maintained.
+      // Drain stamina whenever propulsion is maintained.
+      // Reserve is consumed first because it is part of
+      // the same continuous stamina value.
       if (state.power > 0 && state.stamina > 0) {
         const drain =
           CONFIG.staminaDrainRate * state.power * dt;
@@ -334,17 +396,14 @@
         );
       }
 
-      // Recover stamina only after power reaches zero,
-      // the pedals are released, and power lock is off.
+      // Regeneration only begins once power reaches zero,
+      // pedals are released, and power lock is disabled.
       if (
         state.power <= 0 &&
         !state.pedalling &&
         !state.powerLocked
       ) {
-        state.stamina = Math.min(
-          100,
-          state.stamina + CONFIG.staminaRecoveryRate * dt
-        );
+        recoverStamina(dt);
       }
 
       // Apply propulsion in the direction the aircraft faces.
@@ -373,12 +432,15 @@
       CONFIG.updateInterval
     );
 
+    // Public status and cleanup
+
     window.GoatHumanPower = {
       getStatus() {
         return {
           aircraft: getAircraft()?.aircraftRecord?.name,
           power: Math.round(state.power * 100),
           stamina: Math.round(state.stamina),
+          reserve: Math.max(0, Math.round(state.stamina - 100)),
           staminaMultiplier: getStaminaMultiplier(),
           pedalling: state.pedalling,
           keyHeld: state.keyHeld,
@@ -411,9 +473,12 @@
     updateUI();
 
     console.log(
-      "[GoatHumanPower] Human power and stamina system loaded."
+      "[GoatHumanPower] Human power and unlimited reserve system loaded."
     );
   }
 
   waitForGeoFS();
 })();
+
+
+
