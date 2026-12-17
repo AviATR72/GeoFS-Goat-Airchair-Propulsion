@@ -1,0 +1,398 @@
+
+// ==UserScript==
+// @name         GeoFS Goat Airchair Human Power
+// @namespace    GeoFS.Addons
+// @version      1.1.0
+// @description  Human-powered Goat Airchair propulsion with power lock and stamina
+// @match        https://beta.geo-fs.com/geofs.php*
+// @run-at       document-idle
+// @grant        none
+// ==/UserScript==
+
+(() => {
+  "use strict";
+
+  function waitForGeoFS() {
+    if (!window.geofs?.aircraft?.instance) {
+      setTimeout(waitForGeoFS, 1000);
+      return;
+    }
+
+    startAddon();
+  }
+
+  function startAddon() {
+    window.GoatHumanPower?.destroy?.();
+
+    const AIRCRAFT_ID = "54";
+
+    const CONFIG = {
+      maxForce: 580,
+      powerBuildRate: 0.7,
+      powerDecayRate: 0.45,
+      updateInterval: 50,
+
+      staminaDrainRate: 1.5,    // % per second at full power
+      staminaRecoveryRate: 0.3, // % per second when power is depleted
+      minimumPower: 0.20        // Force multiplier at zero stamina
+    };
+
+    const state = {
+      power: 0,
+      stamina: 100,
+      pedalling: false,
+      keyHeld: false,
+      powerLocked: false,
+      active: true,
+      lastTime: performance.now()
+    };
+
+    // Combined PEDAL and stamina UI
+    const panel = document.createElement("div");
+
+    Object.assign(panel.style, {
+      position: "fixed",
+      bottom: "97px",
+      right: "35px",
+      width: "105px",
+      zIndex: "99999",
+      display: "none",
+      fontFamily: "Arial, sans-serif",
+      userSelect: "none"
+    });
+
+    const button = document.createElement("button");
+    button.textContent = "PEDAL";
+
+    Object.assign(button.style, {
+      display: "block",
+      width: "105px",
+      height: "55px",
+      border: "2px solid #aaa",
+      borderRadius: "10px 10px 0 0",
+      borderBottom: "none",
+      background: "#222",
+      color: "white",
+      fontSize: "16px",
+      fontWeight: "bold",
+      cursor: "pointer",
+      userSelect: "none",
+      touchAction: "none",
+      padding: "0"
+    });
+
+    const staminaPanel = document.createElement("div");
+
+    Object.assign(staminaPanel.style, {
+      boxSizing: "border-box",
+      width: "105px",
+      padding: "5px 7px 7px",
+      background: "#222",
+      border: "2px solid #aaa",
+      borderTop: "1px solid #555",
+      borderRadius: "0 0 10px 10px"
+    });
+
+    const staminaLabel = document.createElement("div");
+
+    Object.assign(staminaLabel.style, {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      color: "#ccc",
+      fontSize: "9px",
+      fontWeight: "bold",
+      letterSpacing: "0.5px",
+      marginBottom: "4px"
+    });
+
+    const staminaName = document.createElement("span");
+    staminaName.textContent = "STAMINA";
+
+    const staminaValue = document.createElement("span");
+    staminaValue.textContent = "100%";
+
+    staminaLabel.append(staminaName, staminaValue);
+
+    const staminaTrack = document.createElement("div");
+
+    Object.assign(staminaTrack.style, {
+      height: "5px",
+      width: "100%",
+      background: "#111",
+      borderRadius: "3px",
+      overflow: "hidden"
+    });
+
+    const staminaFill = document.createElement("div");
+
+    Object.assign(staminaFill.style, {
+      height: "100%",
+      width: "100%",
+      background: "#328bd0",
+      borderRadius: "3px",
+      transition: "width 0.1s linear"
+    });
+
+    staminaTrack.appendChild(staminaFill);
+    staminaPanel.append(staminaLabel, staminaTrack);
+    panel.append(button, staminaPanel);
+    document.body.appendChild(panel);
+
+    function getAircraft() {
+      const a = window.geofs?.aircraft?.instance;
+      return a && String(a.id) === AIRCRAFT_ID ? a : null;
+    }
+
+    function updateUI() {
+      const a = getAircraft();
+
+      panel.style.display = a ? "block" : "none";
+
+      button.style.background = state.powerLocked
+        ? "#765c20"
+        : state.pedalling && a
+          ? "#1769aa"
+          : "#222";
+
+      button.textContent = state.powerLocked
+        ? `LOCKED ${Math.round(state.power * 100)}%`
+        : `PEDAL ${Math.round(state.power * 100)}%`;
+
+      const stamina = Math.round(state.stamina);
+
+      staminaValue.textContent = `${stamina}%`;
+      staminaFill.style.width = `${stamina}%`;
+
+      // Keep the stamina indicator blue, matching the active button.
+      staminaFill.style.background = "#328bd0";
+    }
+
+    function startPedalling(e) {
+      e?.preventDefault?.();
+
+      if (!getAircraft()) return;
+
+      state.pedalling = true;
+      updateUI();
+    }
+
+    function stopPedalling() {
+      state.pedalling = false;
+      updateUI();
+    }
+
+    // Button controls
+    button.addEventListener("pointerdown", e => {
+      startPedalling(e);
+
+      try {
+        button.setPointerCapture(e.pointerId);
+      } catch (_) {}
+    });
+
+    button.addEventListener("pointerup", stopPedalling);
+    button.addEventListener("pointercancel", stopPedalling);
+    button.addEventListener("lostpointercapture", stopPedalling);
+    button.addEventListener("contextmenu", e => e.preventDefault());
+
+    // Keyboard controls
+    function isEditable(target) {
+      return target?.isContentEditable ||
+        ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName);
+    }
+
+    function keyDown(e) {
+      if (e.code !== "ControlRight" || isEditable(e.target)) return;
+      if (!getAircraft()) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (!state.keyHeld) {
+        state.keyHeld = true;
+        startPedalling();
+      }
+    }
+
+    function keyUp(e) {
+      if (e.code !== "ControlRight") return;
+
+      state.keyHeld = false;
+      stopPedalling();
+    }
+
+    // RIGHT ALT power lock toggle
+    function powerLockKeyDown(e) {
+      if (e.code !== "AltRight" || isEditable(e.target)) return;
+      if (!getAircraft() || e.repeat) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      state.powerLocked = !state.powerLocked;
+
+      console.log(
+        `[GoatHumanPower] Power ${
+          state.powerLocked ? "LOCKED" : "UNLOCKED"
+        } at ${Math.round(state.power * 100)}%`
+      );
+
+      updateUI();
+    }
+
+    function windowBlur() {
+      state.keyHeld = false;
+      stopPedalling();
+    }
+
+    window.addEventListener("keydown", keyDown, true);
+    window.addEventListener("keyup", keyUp, true);
+    window.addEventListener("keydown", powerLockKeyDown, true);
+    window.addEventListener("blur", windowBlur);
+
+    // Forward direction from aircraft heading
+    function getForwardDirection(a) {
+      const heading = a.htr?.[0];
+
+      if (!Number.isFinite(heading)) return null;
+
+      const radians = heading * Math.PI / 180;
+
+      return [
+        Math.sin(radians),
+        Math.cos(radians),
+        0
+      ];
+    }
+
+    function getStaminaMultiplier() {
+      const ratio = state.stamina / 100;
+
+      return CONFIG.minimumPower +
+        (1 - CONFIG.minimumPower) * Math.pow(ratio, 1.5);
+    }
+
+    function update() {
+      if (!state.active) return;
+
+      const a = getAircraft();
+
+      if (!a || !a.rigidBody) {
+        state.power = 0;
+        state.pedalling = false;
+        state.keyHeld = false;
+        updateUI();
+        return;
+      }
+
+      const now = performance.now();
+      const dt = Math.min(
+        (now - state.lastTime) / 1000,
+        0.1
+      );
+
+      state.lastTime = now;
+
+      // Build or decay power unless locked
+      if (!state.powerLocked) {
+        if (state.pedalling) {
+          state.power = Math.min(
+            1,
+            state.power + CONFIG.powerBuildRate * dt
+          );
+        } else {
+          state.power = Math.max(
+            0,
+            state.power - CONFIG.powerDecayRate * dt
+          );
+        }
+      }
+
+      // STAMINA
+      // Drain based on maintained power, even when power is locked.
+      if (state.power > 0) {
+        const drain =
+          CONFIG.staminaDrainRate * state.power * dt;
+
+        state.stamina = Math.max(
+          0,
+          state.stamina - drain
+        );
+      } else if (!state.pedalling && !state.powerLocked) {
+        state.stamina = Math.min(
+          100,
+          state.stamina + CONFIG.staminaRecoveryRate * dt
+        );
+      }
+
+      // Apply force along aircraft heading only
+      if (state.power > 0) {
+        const forward = getForwardDirection(a);
+
+        if (forward) {
+          const force =
+            CONFIG.maxForce *
+            state.power *
+            getStaminaMultiplier();
+
+          a.rigidBody.applyCentralForce([
+            forward[0] * force,
+            forward[1] * force,
+            0
+          ]);
+        }
+      }
+
+      updateUI();
+    }
+
+    const timer = setInterval(
+      update,
+      CONFIG.updateInterval
+    );
+
+    window.GoatHumanPower = {
+      getStatus() {
+        return {
+          aircraft: getAircraft()?.aircraftRecord?.name,
+          power: Math.round(state.power * 100),
+          stamina: Math.round(state.stamina),
+          staminaMultiplier: getStaminaMultiplier(),
+          pedalling: state.pedalling,
+          keyHeld: state.keyHeld,
+          powerLocked: state.powerLocked,
+          heading: getAircraft()?.htr?.[0],
+          maxForce: CONFIG.maxForce
+        };
+      },
+
+      destroy() {
+        state.active = false;
+        state.pedalling = false;
+        state.keyHeld = false;
+
+        clearInterval(timer);
+
+        window.removeEventListener("keydown", keyDown, true);
+        window.removeEventListener("keyup", keyUp, true);
+        window.removeEventListener("keydown", powerLockKeyDown, true);
+        window.removeEventListener("blur", windowBlur);
+
+        panel.remove();
+
+        delete window.GoatHumanPower;
+
+        console.log("[GoatHumanPower] Removed.");
+      }
+    };
+
+    updateUI();
+
+    console.log(
+      "[GoatHumanPower] Human power and stamina system loaded."
+    );
+  }
+
+  waitForGeoFS();
+})();
