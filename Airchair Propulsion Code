@@ -27,9 +27,9 @@
     const AIRCRAFT_ID = "54";
 
     const CONFIG = {
-      maxForce: 580,
+      maxForce: 610,
       powerBuildRate: 0.7,
-      powerDecayRate: 0.45,
+      powerDecayRate: 0.5,
       updateInterval: 50,
       staminaDrainRate: 0.75,    // % per second at full power
       staminaRecoveryRate: 0.75, // % per second while power is depleted
